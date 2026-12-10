@@ -25,7 +25,7 @@ static unique_ptr<Catalog> BigqueryAttach(optional_ptr<StorageExtensionInfo> sto
                                           const string &name,
                                           AttachInfo &info,
                                           AttachOptions &attach_options) {
-    if (!Settings::Get<EnableExternalAccessSetting>(context)) {
+    if (!Settings::Get<EnableExternalAccessSetting>(context) && !BigquerySettings::AllowLockedAccess()) {
         throw PermissionException("Attaching BigQuery databases is disabled through configuration");
     }
 

@@ -171,3 +171,28 @@ query I
 SELECT bigquery_normalize_geography('POINT(1 2)'::GEOMETRY('OGC:CRS84')) IS NOT NULL;
 ----
 true
+
+# The opt-in escape hatch Thunderduck's engine lock uses: BigQuery requests do
+# not go through DuckDB's file system, so the path allow-list never covered
+# them. Default stays deny (asserted above); with the setting on, an existing
+# and a newly attached catalog both work while enable_external_access=false.
+statement ok
+SET bq_allow_locked_access=true;
+
+query I
+SELECT answer FROM bigquery_query('guarded', 'SELECT 42 AS answer', use_rest_api := true);
+----
+42
+
+statement ok
+ATTACH 'project={BQ_TEST_PROJECT} dataset={BQ_TEST_DATASET} api_endpoint={BQ_GUARD_MOCK_API_ENDPOINT} grpc_endpoint={BQ_GUARD_MOCK_GRPC_ENDPOINT}' AS locked_ok (TYPE bigquery, SECRET guard_secret);
+
+query I
+SELECT answer FROM bigquery_query('locked_ok', 'SELECT 42 AS answer', use_rest_api := true);
+----
+42
+
+statement error
+SELECT * FROM bigquery_query('{BQ_TEST_PROJECT}', 'SELECT 42 AS answer', api_endpoint := '{BQ_GUARD_MOCK_API_ENDPOINT}', grpc_endpoint := '{BQ_GUARD_MOCK_GRPC_ENDPOINT}', use_rest_api := true);
+----
+Permission Error

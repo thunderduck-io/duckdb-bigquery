@@ -416,7 +416,7 @@ BigqueryClient::BigqueryClient(ClientContext &context, const BigqueryConfig &con
 }
 
 void BigqueryClient::CheckExternalAccess() const {
-    if (!Settings::Get<EnableExternalAccessSetting>(*context)) {
+    if (!Settings::Get<EnableExternalAccessSetting>(*context) && !BigquerySettings::AllowLockedAccess()) {
         throw PermissionException("BigQuery external access is disabled through configuration");
     }
 }

@@ -237,6 +237,14 @@ static void LoadInternal(ExtensionLoader &loader) {
                               LogicalType::BOOLEAN,
                               Value(bigquery::BigquerySettings::BignumericAsVarchar()),
                               bigquery::BigquerySettings::SetBignumericAsVarchar);
+    config.AddExtensionOption("bq_allow_locked_access",
+                              "Allow BigQuery operations while DuckDB's enable_external_access is false. The "
+                              "BigQuery client reaches Google's endpoints with google-cloud-cpp, outside DuckDB's "
+                              "file system, so the engine lock's path allow-list does not apply to it. Enable only "
+                              "when the deployment deliberately runs an attached BigQuery catalog under that lock.",
+                              LogicalType::BOOLEAN,
+                              Value(bigquery::BigquerySettings::AllowLockedAccess()),
+                              bigquery::BigquerySettings::SetAllowLockedAccess);
     config.AddExtensionOption("bq_default_location",
                               "Default location for BigQuery queries",
                               LogicalType::VARCHAR,

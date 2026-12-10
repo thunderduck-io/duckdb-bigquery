@@ -212,6 +212,24 @@ public:
         BignumericAsVarchar() = BooleanValue::Get(parameter);
     }
 
+    // Opt-in override for deployments that run user SQL under DuckDB's own
+    // `enable_external_access = false` lockdown and still need an attached
+    // BigQuery catalog. The BigQuery client reaches Google's REST/Storage
+    // endpoints with google-cloud-cpp, outside DuckDB's file system, so DuckDB's
+    // path allow-list cannot constrain it either way; the extension's global
+    // gate is therefore a policy switch, not a sandbox for these requests.
+    // Default false keeps upstream behaviour (and the safety of any embedder
+    // that relies on the setting). Thunderduck sets it in the engine lock only
+    // for sessions whose company has an attached BigQuery catalog.
+    static bool &AllowLockedAccess() {
+        static bool BIGQUERY_ALLOW_LOCKED_ACCESS = false;
+        return BIGQUERY_ALLOW_LOCKED_ACCESS;
+    }
+
+    static void SetAllowLockedAccess(ClientContext &context, SetScope scope, Value &parameter) {
+        AllowLockedAccess() = BooleanValue::Get(parameter);
+    }
+
     static int &MaxReadStreams() {
         static int BIGQUERY_MAX_READ_STREAMS = 0; // 0 means default DuckDB thread count
         return BIGQUERY_MAX_READ_STREAMS;
