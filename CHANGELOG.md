@@ -12,6 +12,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Listed every dataset of the project to a catalog scan that names a schema,
+  even when the attachment pins one dataset (`ATTACH ... dataset=`). An
+  unfiltered listing (`SHOW ALL TABLES`) still shows only the pinned dataset.
+  Previously `information_schema.tables` and `information_schema.columns`
+  returned nothing for any other dataset, so a tool that checks a table's
+  existence before creating it (dbt's incremental materialization, for one)
+  created over an existing table and BigQuery rejected it with
+  `Already Exists`.
+
 - Read REST query timestamps before 1970 and at the BigQuery range boundaries
   with exact microsecond precision, including paginated and nested results.
 

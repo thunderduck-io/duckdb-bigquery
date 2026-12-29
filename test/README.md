@@ -86,7 +86,7 @@ make test-mock TEST_ARGS=--list
 | Suite | Tests | Required binaries |
 | --- | --- | --- |
 | `all` (default) | All suites below | Test runner, shell, extension |
-| `sql` | Access guards, read-only queries, DDL idempotence and CTAS SQLLogicTests | Test runner |
+| `sql` | Access guards, read-only queries, dataset-pinned catalog scans, DDL idempotence and CTAS SQLLogicTests | Test runner, shell, extension |
 | `access` | Access SQLLogicTests and additional shell checks for authentication, prepared statements and read-only validation | Test runner, shell, extension |
 | `ddl` | Schema/table idempotence and CTAS SQLLogicTests | Test runner |
 | `ctas` | CTAS values, nested types, NULLs and multiple chunks | Test runner |
@@ -104,7 +104,7 @@ Additional Python assertions check which requests and values reached the mocks.
 
 [python/mock_bigquery.py](python/mock_bigquery.py) owns server startup, temporary
 certificates, cleanup, binary paths, subprocess execution and the common query
-fixture. The three `python/test_*.py` modules contain the assertions and their
+fixture. The `python/test_*.py` modules contain the assertions and their
 specific responses. [python/run_mock_tests.py](python/run_mock_tests.py) is the
 shared entry point.
 

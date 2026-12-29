@@ -172,12 +172,49 @@ class LocalService:
 
 
 class LocalBigQuery(LocalService):
-    def __init__(self, statement_type="SELECT", reject_auth=False, validation_error=False):
+    def __init__(self, statement_type="SELECT", reject_auth=False, validation_error=False, extra_datasets=None):
         self.statement_type = statement_type
         self.reject_auth = reject_auth
         self.validation_error = validation_error
         self.requests = []
         self.grpc_requests = []
+        # Dataset id -> table ids served by the REST metadata endpoints. The
+        # attachment helper pins DATASET; extras give a test something to find
+        # outside it.
+        self.datasets = {DATASET: ["target"]}
+        for dataset, tables in (extra_datasets or {}).items():
+            self.datasets[dataset] = list(tables)
+
+    def dataset_payload(self, dataset):
+        return {"datasetReference": {"projectId": PROJECT, "datasetId": dataset}, "location": "US"}
+
+    def table_payload(self, dataset, table, schema=False):
+        payload = {"tableReference": {"projectId": PROJECT, "datasetId": dataset, "tableId": table}}
+        if schema:
+            payload["schema"] = SCHEMA
+        return payload
+
+    def metadata(self, path):
+        """REST metadata for .../datasets[/<dataset>[/tables[/<table>]]], or None
+        when the path is not one of those. Query parameters are ignored."""
+        segments = [segment for segment in path.split("/") if segment]
+        if "datasets" not in segments:
+            return None
+        rest = segments[segments.index("datasets") + 1 :]
+        if not rest:
+            return {"datasets": [self.dataset_payload(dataset) for dataset in self.datasets]}
+        dataset, rest = rest[0], rest[1:]
+        if dataset not in self.datasets:
+            return None
+        if not rest:
+            return self.dataset_payload(dataset)
+        if rest[0] != "tables":
+            return None
+        if len(rest) == 1:
+            return {"tables": [self.table_payload(dataset, table) for table in self.datasets[dataset]]}
+        if len(rest) == 2 and rest[1] in self.datasets[dataset]:
+            return self.table_payload(dataset, rest[1], schema=True)
+        return None
 
     def http_handler(self):
         owner = self
@@ -224,23 +261,15 @@ class LocalBigQuery(LocalService):
             def do_GET(self):
                 path = urlparse(self.path).path
                 owner.requests.append(("GET", path, None))
-                table_ref = {"projectId": PROJECT, "datasetId": DATASET, "tableId": "target"}
-                dataset_ref = {"projectId": PROJECT, "datasetId": DATASET}
                 if "/jobs/" in path:
                     payload = owner.job()
                 elif path.endswith("/jobs"):
                     payload = {"jobs": []}
-                elif path.endswith("/tables/target"):
-                    payload = {"tableReference": table_ref, "schema": SCHEMA}
-                elif path.endswith("/tables"):
-                    payload = {"tables": [{"tableReference": table_ref}]}
-                elif path.endswith(f"/datasets/{DATASET}"):
-                    payload = {"datasetReference": dataset_ref, "location": "US"}
-                elif path.endswith("/datasets"):
-                    payload = {"datasets": [{"datasetReference": dataset_ref, "location": "US"}]}
                 else:
-                    self.respond({"error": {"code": 404, "message": "Unexpected mock request"}}, 404)
-                    return
+                    payload = owner.metadata(path)
+                    if payload is None:
+                        self.respond({"error": {"code": 404, "message": "Unexpected mock request"}}, 404)
+                        return
                 self.respond(payload)
 
         return Handler

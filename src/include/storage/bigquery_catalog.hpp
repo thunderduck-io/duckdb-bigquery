@@ -34,6 +34,9 @@ public:
 
     void ScanSchemas(ClientContext &context, std::function<void(SchemaCatalogEntry &)> callback) override;
 
+    vector<reference<SchemaCatalogEntry>> GetSchemasForScan(ClientContext &context,
+                                                            const SchemaScanFilters &filters) override;
+
     void DropSchema(ClientContext &context, DropInfo &info) override;
 
     PhysicalOperator &PlanCreateTableAs(ClientContext &context,

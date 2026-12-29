@@ -11,6 +11,7 @@ import unittest
 
 from mock_bigquery import BINARIES
 import test_access_guards
+import test_dataset_scan
 import test_ddl_idempotence
 import test_rest_timestamps
 import test_sdk_patches
@@ -19,6 +20,7 @@ import test_storage_write_commit
 SUITES = {
     "sql": (
         test_access_guards.SQLLogicTests,
+        test_dataset_scan.PinnedDatasetScanTests,
         test_ddl_idempotence.DDLIdempotenceTests,
         test_rest_timestamps.RestTimestampTests,
     ),
@@ -48,7 +50,14 @@ def main():
     if options.suite == "ctas":
         classes = SUITES["ddl"]
     elif options.suite == "all":
-        classes = (*SUITES["access"], *SUITES["ddl"], *SUITES["write"], *SUITES["rest"], *SUITES["sdk-patches"])
+        classes = (
+            *SUITES["access"],
+            *SUITES["ddl"],
+            *SUITES["write"],
+            *SUITES["rest"],
+            *SUITES["sdk-patches"],
+            test_dataset_scan.PinnedDatasetScanTests,
+        )
     else:
         classes = SUITES[options.suite]
     tests = [test for cls in classes for test in loader.loadTestsFromTestCase(cls)]

@@ -1,4 +1,5 @@
 #include "duckdb.hpp"
+#include "duckdb/catalog/schema_scan_filters.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/storage/database_size.hpp"
@@ -68,6 +69,76 @@ void BigqueryCatalog::ScanSchemas(ClientContext &context, std::function<void(Sch
     schemas.Scan(context, [&](CatalogEntry &schema) { //
         callback(schema.Cast<BigquerySchemaEntry>());
     });
+}
+
+vector<reference<SchemaCatalogEntry>> BigqueryCatalog::GetSchemasForScan(ClientContext &context,
+                                                                         const SchemaScanFilters &filters) {
+    // A dataset-pinned catalog answers ScanSchemas with that one dataset, so a
+    // system-catalog scan (`information_schema.tables`, `duckdb_tables()`)
+    // cannot see the project's other datasets. That is deliberate for the
+    // unfiltered listing -- enumerating a project's tables is exactly what
+    // pinning exists to avoid -- but wrong for a scan that names a schema: the
+    // answer follows from the dataset list alone, with no table listing until
+    // the caller scans a schema this returns.
+    //
+    // dbt asks that filtered form (dbt-duckdb's list_relations_without_caching:
+    // `... where lower(table_schema) = ...`) to decide whether an incremental
+    // model's target table already exists. It read "no such table" for every
+    // dataset except the pinned one, then issued a CREATE TABLE that BigQuery
+    // rejected with "Already Exists".
+    if (config.dataset_id.empty() || (!filters.GetSchemaName() && !filters.GetSchemaOid())) {
+        return Catalog::GetSchemasForScan(context, filters);
+    }
+
+    // Deciding on the pinned dataset before building its entry matters: building
+    // it lists that dataset's tables, and a scan for another dataset must not pay
+    // for that -- a project-wide catalog's first bind does, which is what pinning
+    // prevents.
+    bool pinned_may_match = !filters.GetSchemaName() ||
+                            SchemaScanFilters::Satisfies(context, filters.GetSchemaName(), Value(config.dataset_id));
+
+    BigquerySchemaEntry *pinned_entry = nullptr;
+    if (pinned_may_match) {
+        // Built exactly as ScanSchemas builds it, so it stays the canonical entry
+        // for its own name, with its tables prefetched.
+        ScanSchemas(context, [&](SchemaCatalogEntry &schema) { pinned_entry = &schema.Cast<BigquerySchemaEntry>(); });
+        if (pinned_entry && !filters.Accepts(context, *pinned_entry)) {
+            pinned_entry = nullptr;
+        }
+    }
+
+    vector<reference<SchemaCatalogEntry>> result;
+    if (pinned_entry) {
+        result.push_back(*pinned_entry);
+    }
+
+    // Every other dataset, from the dataset list only: LoadEntries creates one
+    // schema entry per dataset and fetches no tables. The kept schemas are
+    // scanned by the caller, which is when their tables are listed.
+    vector<reference<SchemaCatalogEntry>> other_schemas;
+    try {
+        schemas.Scan(context, [&](CatalogEntry &entry) {
+            auto &schema = entry.Cast<SchemaCatalogEntry>();
+            // LoadEntries lists every dataset, the pinned one included. The entry
+            // above is the one to return for it; returning both would duplicate every
+            // row they contribute to the system view.
+            if (schema.name != config.dataset_id) {
+                other_schemas.push_back(schema);
+            }
+        });
+    } catch (PermissionException &) {
+        // Listing a project's datasets needs bigquery.datasets.list, which a
+        // dataset-scoped grant may not include. A filtered scan answered
+        // "nothing" in that case before, so keep that answer instead of turning a
+        // working query into a permission error; the pinned dataset is still
+        // listed above.
+    }
+    for (auto &schema : other_schemas) {
+        if (filters.Accepts(context, schema.get())) {
+            result.push_back(schema);
+        }
+    }
+    return result;
 }
 
 optional_ptr<CatalogEntry> BigqueryCatalog::CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info) {
