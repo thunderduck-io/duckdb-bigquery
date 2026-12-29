@@ -10,10 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added `bq_allow_locked_access` (default `false`). When set, an attached
   BigQuery catalog keeps working while DuckDB's `enable_external_access` is
   off, which is the state Thunderduck's engine lock establishes for user SQL.
-  The opt-in covers clients built for an attached catalog; a call that names a
-  project and passes its own `api_endpoint` / `grpc_endpoint` still fails with a
-  permission error, so the setting cannot send a session's credentials to an
-  endpoint of the caller's choosing.
+  The opt-in covers `ATTACH` and the clients the attached catalog builds; a
+  table function that names a project and passes its own `api_endpoint` /
+  `grpc_endpoint` (`bigquery_query('<project>', …, api_endpoint := …)`) still
+  fails with a permission error.
 
 ### Changed
 
