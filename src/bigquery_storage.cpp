@@ -40,7 +40,7 @@ static unique_ptr<Catalog> BigqueryAttach(optional_ptr<StorageExtensionInfo> sto
         }
         catalog->config.SetSecretName(secret_name);
     }
-    BigqueryClient client(context, catalog->config);
+    BigqueryClient client(context, catalog->config, /*catalog_backed=*/true);
     client.ValidateAuthentication();
     return catalog;
 }
