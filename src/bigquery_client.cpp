@@ -407,8 +407,8 @@ public:
     }
 };
 
-BigqueryClient::BigqueryClient(ClientContext &context, const BigqueryConfig &config)
-    : config(config), context(&context) {
+BigqueryClient::BigqueryClient(ClientContext &context, const BigqueryConfig &config, bool catalog_backed)
+    : config(config), catalog_backed(catalog_backed), context(&context) {
     CheckExternalAccess();
     if (config.project_id.empty()) {
         throw std::runtime_error("BigqueryClient::BigqueryClient: project_id is empty");
@@ -416,9 +416,17 @@ BigqueryClient::BigqueryClient(ClientContext &context, const BigqueryConfig &con
 }
 
 void BigqueryClient::CheckExternalAccess() const {
-    if (!Settings::Get<EnableExternalAccessSetting>(*context) && !BigquerySettings::AllowLockedAccess()) {
-        throw PermissionException("BigQuery external access is disabled through configuration");
+    if (Settings::Get<EnableExternalAccessSetting>(*context)) {
+        return;
     }
+    // bq_allow_locked_access exists for the catalogs an engine lock is paired
+    // with. A client built from a project id and inline api_endpoint /
+    // grpc_endpoint parameters is not one of them: letting the setting cover it
+    // would let a session send its BigQuery credentials to any host it names.
+    if (catalog_backed && BigquerySettings::AllowLockedAccess()) {
+        return;
+    }
+    throw PermissionException("BigQuery external access is disabled through configuration");
 }
 
 google::cloud::Options BigqueryClient::OptionsAPI() {

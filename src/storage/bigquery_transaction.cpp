@@ -17,7 +17,7 @@ BigqueryTransaction::BigqueryTransaction(BigqueryCatalog &bigquery_catalog,
     : Transaction(manager, context),      //
       bigquery_catalog(bigquery_catalog), //
       access_mode(bigquery_catalog.options.access_mode) {
-    client = make_shared_ptr<BigqueryClient>(context, bigquery_catalog.config);
+    client = make_shared_ptr<BigqueryClient>(context, bigquery_catalog.config, /*catalog_backed=*/true);
 }
 
 BigqueryTransaction::~BigqueryTransaction() {

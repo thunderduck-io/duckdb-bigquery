@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import threading
@@ -194,6 +195,22 @@ class LocalBigQuery(LocalService):
             payload["schema"] = SCHEMA
         return payload
 
+    def information_schema_rows(self, query):
+        """Rows for the extension's INFORMATION_SCHEMA.COLUMNS query.
+
+        A dataset-pinned attachment fetches its dataset's table columns through
+        that query when it builds the pinned schema, whatever the
+        bq_experimental_use_info_schema setting says."""
+        pattern = r"`" + re.escape(PROJECT) + r"\.([^.`]+)\.INFORMATION_SCHEMA\.COLUMNS`"
+        rows = []
+        for dataset in sorted(set(re.findall(pattern, query))):
+            for table in self.datasets.get(dataset, []):
+                for ordinal, field in enumerate(SCHEMA["fields"], 1):
+                    values = [dataset, table, field["name"], {"INTEGER": "INT64"}.get(field["type"], field["type"])]
+                    values += ["YES", "NULL", str(ordinal)]
+                    rows.append({"f": [{"v": value} for value in values]})
+        return rows
+
     def metadata(self, path):
         """REST metadata for .../datasets[/<dataset>[/tables[/<table>]]], or None
         when the path is not one of those. Query parameters are ignored."""
@@ -235,6 +252,17 @@ class LocalBigQuery(LocalService):
                 payload = json.loads(body)
                 owner.requests.append(("POST", path, payload))
                 if path.endswith("/queries"):
+                    if "INFORMATION_SCHEMA.COLUMNS" in payload.get("query", ""):
+                        rows = owner.information_schema_rows(payload["query"])
+                        self.respond(
+                            {
+                                "jobComplete": True,
+                                "jobReference": owner.job_reference,
+                                "rows": rows,
+                                "totalRows": str(len(rows)),
+                            }
+                        )
+                        return
                     response = {
                         "jobComplete": True,
                         "jobReference": owner.job_reference,

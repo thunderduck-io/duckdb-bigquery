@@ -83,7 +83,10 @@ struct BigQueryLoadOptions {
 
 class BigqueryClient {
 public:
-    explicit BigqueryClient(ClientContext &context, const BigqueryConfig &config);
+    //! A client built for an attached catalog may use the bq_allow_locked_access
+    //! opt-in under DuckDB's engine lock; one built from a project id and inline
+    //! endpoints may not. See CheckExternalAccess.
+    explicit BigqueryClient(ClientContext &context, const BigqueryConfig &config, bool catalog_backed = false);
     ~BigqueryClient(){};
 
 public:
@@ -298,6 +301,7 @@ private:
 
 private:
     BigqueryConfig config;
+    bool catalog_backed = false;
     bool uses_custom_ca_bundle_path = false;
     bool authentication_checked = false;
     optional_ptr<ClientContext> context;
