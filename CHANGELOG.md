@@ -5,12 +5,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Added `bq_allow_locked_access` (default `false`). When set, an attached
+  BigQuery catalog keeps working while DuckDB's `enable_external_access` is
+  off, which is the state Thunderduck's engine lock establishes for user SQL.
+  The opt-in covers `ATTACH` and the clients the attached catalog builds; a
+  table function that names a project and passes its own `api_endpoint` /
+  `grpc_endpoint` (`bigquery_query('<project>', …, api_endpoint := …)`) still
+  fails with a permission error.
+
 ### Changed
 
 - Updated the extension toolchain to DuckDB v2.0.1 and refreshed the matching
   DuckDB 2.0 extension CI tools.
 
 ### Fixed
+
+- Listed every dataset of the project to a catalog scan that names a schema,
+  even when the attachment pins one dataset (`ATTACH ... dataset=`). An
+  unfiltered listing (`SHOW ALL TABLES`) still shows only the pinned dataset.
+  Previously `information_schema.tables` and `information_schema.columns`
+  returned nothing for any other dataset, so a tool that checks a table's
+  existence before creating it (dbt's incremental materialization, for one)
+  created over an existing table and BigQuery rejected it with
+  `Already Exists`.
 
 - Read REST query timestamps before 1970 and at the BigQuery range boundaries
   with exact microsecond precision, including paginated and nested results.

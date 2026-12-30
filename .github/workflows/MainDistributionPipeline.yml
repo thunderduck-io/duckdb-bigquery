@@ -77,13 +77,23 @@ jobs:
             extension_name: bigquery
             duckdb_version: v2.0.1
             ci_tools_version: v2.0-cyanoptera
-            exclude_archs: "wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw"
-            opt_in_archs: "linux_amd64_musl;linux_arm64_musl;osx_amd64"
+            # Only linux_amd64 is built here: it is the one arch our signed
+            # release publishes (extensions.yml) and the one the runner images
+            # install. Everything else was a liability on this fork's runs --
+            # macOS runners kept cancelling these jobs (twice with no step
+            # executed), Windows takes ~4 h, and any arch whose vcpkg download
+            # times out cancels the rest through fail-fast. Restore the full
+            # matrix before offering this change upstream.
+            exclude_archs: "wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw;windows_amd64;osx_amd64;osx_arm64;linux_arm64;linux_arm64_musl;linux_amd64_musl"
+            opt_in_archs: ""
             vcpkg_commit: "ef7dbf94b9198bc58f45951adcf1f041fcbc5ea0"
             extra_toolchains: "parser_tools"
             skip_tests: true
             upload_test_bundle: true
-            save_cache: ${{ github.event_name != 'pull_request' }}
+            # Save even on pull_request. google-cloud-cpp's gRPC/protobuf/abseil
+            # stack dominates the build (~87 min cold per arch), and a branch
+            # that iterates on the extension pays it on every push otherwise.
+            save_cache: true
             reduced_ci_mode: "disabled"
 
     duckdb-stable-test:
@@ -99,8 +109,10 @@ jobs:
             extension_name: bigquery
             duckdb_version: v2.0.1
             ci_tools_version: v2.0-cyanoptera
-            exclude_archs: "wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw"
-            opt_in_archs: "osx_amd64"
+            # Must match duckdb-stable-build: the tests download that job's
+            # artifacts, so an arch that is no longer built has nothing to test.
+            exclude_archs: "wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw;windows_amd64;osx_amd64;osx_arm64;linux_arm64;linux_arm64_musl;linux_amd64_musl"
+            opt_in_archs: ""
             vcpkg_commit: "ef7dbf94b9198bc58f45951adcf1f041fcbc5ea0"
             extra_toolchains: "parser_tools"
             reduced_ci_mode: "disabled"
@@ -118,7 +130,9 @@ jobs:
             extension_name: bigquery
             duckdb_version: v2.0.1
             ci_tools_version: v2.0-cyanoptera
-            exclude_archs: "wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw"
-            opt_in_archs: "osx_amd64"
+            # Same archs as the build: Deploy publishes the artifacts that job
+            # produced, and this fork's release path is extensions.yml.
+            exclude_archs: "wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw;windows_amd64;osx_amd64;osx_arm64;linux_arm64;linux_arm64_musl;linux_amd64_musl"
+            opt_in_archs: ""
             deploy_latest: ${{ startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' }}
             reduced_ci_mode: "disabled"

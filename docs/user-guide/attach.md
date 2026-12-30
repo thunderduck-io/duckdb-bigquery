@@ -72,6 +72,39 @@ Unlike the project attachment, this result contains no relations from
 bigquery, READ_ONLY)` is equivalent. After a dataset-scoped attachment,
 `USE bq` selects that dataset as the current schema.
 
+Only discovery is scoped. A query or tool that names a dataset still reaches
+every dataset the identity may read, because naming the dataset needs no
+project-wide listing:
+
+```sql
+-- Discovery stays on the attached dataset.
+SELECT table_schema, table_name FROM information_schema.tables
+WHERE table_catalog = 'bq';
+┌──────────────┬────────────────────┐
+│ table_schema │      table_name    │
+│   varchar    │       varchar      │
+├──────────────┼────────────────────┤
+│ my_dataset   │ function_scan_test │
+└──────────────┴────────────────────┘
+
+-- A scan that names another dataset finds it.
+SELECT table_schema, table_name FROM information_schema.tables
+WHERE table_catalog = 'bq' AND table_schema = 'archive';
+┌──────────────┬────────────┐
+│ table_schema │ table_name │
+│   varchar    │  varchar   │
+├──────────────┼────────────┤
+│ archive      │ old_events │
+└──────────────┴────────────┘
+
+-- As does addressing it directly.
+DESCRIBE TABLE bq.archive.old_events;
+```
+
+This matters for tools that ask the catalog whether a table exists before
+creating it: dbt decides between creating an incremental model's target and
+inserting into it from a schema-filtered `information_schema.tables` scan.
+
 ## Select a Secret
 
 Use `SECRET` to select an existing BigQuery secret by name. This lets you attach
