@@ -83,7 +83,10 @@ jobs:
             extra_toolchains: "parser_tools"
             skip_tests: true
             upload_test_bundle: true
-            save_cache: ${{ github.event_name != 'pull_request' }}
+            # Save even on pull_request. google-cloud-cpp's gRPC/protobuf/abseil
+            # stack dominates the build (~87 min cold per arch), and a branch
+            # that iterates on the extension pays it on every push otherwise.
+            save_cache: true
             reduced_ci_mode: "disabled"
 
     duckdb-stable-test:
