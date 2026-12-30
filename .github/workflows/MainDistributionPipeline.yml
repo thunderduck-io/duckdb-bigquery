@@ -77,8 +77,16 @@ jobs:
             extension_name: bigquery
             duckdb_version: v2.0.1
             ci_tools_version: v2.0-cyanoptera
-            exclude_archs: "wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw"
-            opt_in_archs: "linux_amd64_musl;linux_arm64_musl;osx_amd64"
+            # Only the platforms we build and ship are gated here. Our signed
+            # release is published for linux_amd64 (and the Linux/Windows builds
+            # upstream tests cover the rest); the fork's CI exists to prove the
+            # change and run the mock suite against a real Linux artifact.
+            # macOS runners in particular kept cancelling this job -- twice with
+            # no step executed at all -- and the Windows build takes ~4 h, so
+            # either one withholds the tests on every run. Restore the full
+            # matrix before offering this change upstream.
+            exclude_archs: "wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw;windows_amd64;osx_amd64;osx_arm64"
+            opt_in_archs: "linux_amd64_musl;linux_arm64_musl"
             vcpkg_commit: "ef7dbf94b9198bc58f45951adcf1f041fcbc5ea0"
             extra_toolchains: "parser_tools"
             skip_tests: true
