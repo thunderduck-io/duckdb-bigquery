@@ -52,7 +52,26 @@ class SQLLogicTests(unittest.TestCase):
                 and not payload.get("dryRun")
             ]
             self.assertEqual(len(warmup), 1, service.requests)
-            self.assertEqual(service.requests[warmup[0] + 1 :], [])
+            # The file's last section turns bq_allow_locked_access on and runs one
+            # query through each of two attached catalogs. Binding a
+            # bigquery_query('<catalog>', ...) call dry-runs it to learn the result
+            # schema, so each catalog makes a dry run and then an execution.
+            # Nothing else may reach BigQuery: the ad-hoc project call that passes
+            # its own api_endpoint, bigquery_scan, bigquery_execute and the
+            # bigquery_query calls that name a project stay denied.
+            tail = service.requests[warmup[0] + 1 :]
+            self.assertEqual(
+                [
+                    (method, path.rsplit("/projects/", 1)[-1], payload.get("dryRun"), payload.get("query"))
+                    for method, path, payload in tail
+                ],
+                [
+                    ("POST", "duckdb-access-test/queries", True, "SELECT 42 AS answer"),
+                    ("POST", "duckdb-access-test/queries", None, "SELECT 42 AS answer"),
+                    ("POST", "duckdb-access-test/queries", True, "SELECT 42 AS answer"),
+                    ("POST", "duckdb-access-test/queries", None, "SELECT 42 AS answer"),
+                ],
+            )
             self.assertEqual(service.grpc_requests, [])
 
     def test_read_only_sqllogic(self):
