@@ -1,6 +1,7 @@
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
@@ -12,7 +13,10 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
+#include "duckdb/planner/operator/logical_distinct.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -25,6 +29,7 @@
 #include "duckdb/planner/filter/null_filter.hpp"
 #include "duckdb/planner/filter/optional_filter.hpp"
 #include "duckdb/planner/filter/struct_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 
 #include "bigquery_info.hpp"
@@ -1663,6 +1668,326 @@ static bool TryGetLogicalGetFilterColumnName(const LogicalGet &get, idx_t filter
     return true;
 }
 
+static LogicalGet *FindLogicalGetByTableIndex(LogicalOperator &op, TableIndex table_index) {
+    if (op.type == LogicalOperatorType::LOGICAL_GET) {
+        auto &get = op.Cast<LogicalGet>();
+        return get.table_index == table_index ? &get : nullptr;
+    }
+    for (auto &child : op.children) {
+        auto result = FindLogicalGetByTableIndex(*child, table_index);
+        if (result != nullptr) {
+            return result;
+        }
+    }
+    return nullptr;
+}
+
+//! Whether a scan reads the table a delete targets. Catalogs may hand out a
+//! fresh entry object per lookup, so a byte-identical name in the same catalog
+//! counts too.
+static bool ScansTable(optional_ptr<TableCatalogEntry> scanned, const TableCatalogEntry &table) {
+    if (!scanned) {
+        return false;
+    }
+    if (&*scanned == &table) {
+        return true;
+    }
+    return &scanned->catalog == &table.catalog && scanned->schema.name == table.schema.name &&
+           scanned->name == table.name;
+}
+
+static LogicalGet *FindLogicalGetForTable(LogicalOperator &op, const TableCatalogEntry &table) {
+    if (op.type == LogicalOperatorType::LOGICAL_GET) {
+        auto &get = op.Cast<LogicalGet>();
+        if (!ScansTable(get.GetTable(), table)) {
+            return nullptr;
+        }
+        return &get;
+    }
+    for (auto &child : op.children) {
+        auto result = FindLogicalGetForTable(*child, table);
+        if (result != nullptr) {
+            return result;
+        }
+    }
+    return nullptr;
+}
+
+static LogicalGet *FindAnyLogicalGet(LogicalOperator &op) {
+    if (op.type == LogicalOperatorType::LOGICAL_GET) {
+        return &op.Cast<LogicalGet>();
+    }
+    for (auto &child : op.children) {
+        auto result = FindAnyLogicalGet(*child);
+        if (result != nullptr) {
+            return result;
+        }
+    }
+    return nullptr;
+}
+
+//! Whether a delete's subtree carries a filter of its own. Such a delete is not
+//! translated to a subquery: dropping the filter would delete too much.
+//! Join filter pushdown decorates the probe side with internal filter functions
+//! (bloom filter, prefix range, dynamic filter). They only prune rows the join
+//! already excludes, so they are not conditions of the statement and must not
+//! count as filters a rewrite has to reproduce.
+static bool IsJoinPushdownFilterExpression(const Expression &expr) {
+    switch (expr.GetExpressionClass()) {
+    case ExpressionClass::BOUND_FUNCTION: {
+        auto &func_expr = expr.Cast<BoundFunctionExpression>();
+        const auto &name = func_expr.Function().GetName();
+        return name == BloomFilterScalarFun::NAME || name == PrefixRangeScalarFun::NAME ||
+               name == DynamicFilterScalarFun::NAME || name == OptionalFilterScalarFun::NAME ||
+               name == SelectivityOptionalFilterScalarFun::NAME;
+    }
+    case ExpressionClass::BOUND_CONJUNCTION: {
+        auto &conjunction = expr.Cast<BoundConjunctionExpression>();
+        if (conjunction.GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
+            return false;
+        }
+        for (auto &child : conjunction.GetChildren()) {
+            if (!IsJoinPushdownFilterExpression(*child)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+static bool DeleteScanHasFilters(const LogicalGet &get) {
+    const auto &filters = get.table_filters;
+    if (filters.HasMultiColumnFilters()) {
+        return true;
+    }
+    for (auto &entry : filters) {
+        auto &filter = entry.Filter();
+        if (filter.filter_type != TableFilterType::EXPRESSION_FILTER) {
+            return true;
+        }
+        auto &expression_filter = filter.Cast<ExpressionFilter>();
+        if (!expression_filter.expr || !IsJoinPushdownFilterExpression(*expression_filter.expr)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool DeleteSubtreeHasFilters(LogicalOperator &op) {
+    if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+        return true;
+    }
+    if (op.type == LogicalOperatorType::LOGICAL_GET && DeleteScanHasFilters(op.Cast<LogicalGet>())) {
+        return true;
+    }
+    for (auto &child : op.children) {
+        if (DeleteSubtreeHasFilters(*child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool ResolveDeleteColumnName(LogicalOperator &op, idx_t column_index, string &column_name);
+static bool ResolveDeleteColumnExpression(LogicalOperator &child, const Expression &expr, string &column_name);
+
+static bool ResolveDeleteColumnExpression(LogicalOperator &child, const Expression &expr, string &column_name) {
+    if (BoundCastExpression::IsCast(expr)) {
+        // The binder casts the subquery's keys to the target column's type.
+        // The cast does not change which column is compared.
+        return ResolveDeleteColumnExpression(child,
+                                             BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>()),
+                                             column_name);
+    }
+    switch (expr.GetExpressionType()) {
+    case ExpressionType::BOUND_REF: {
+        auto &ref = expr.Cast<BoundReferenceExpression>();
+        return ResolveDeleteColumnName(child, ref.Index(), column_name);
+    }
+    case ExpressionType::BOUND_COLUMN_REF: {
+        auto &ref = expr.Cast<BoundColumnRefExpression>();
+        // A binding into this subtree's own output (a projection, DISTINCT or
+        // scan) names the column it emits; anything else has to belong to a
+        // scan further down.
+        for (auto table_index : child.GetTableIndex()) {
+            if (table_index == ref.Binding().table_index) {
+                return ResolveDeleteColumnName(child, ref.Binding().column_index, column_name);
+            }
+        }
+        auto get = FindLogicalGetByTableIndex(child, ref.Binding().table_index);
+        if (get == nullptr) {
+            return false;
+        }
+        return TryGetLogicalGetFilterColumnName(*get, ref.Binding().column_index, column_name);
+    }
+    default:
+        return false;
+    }
+}
+
+//! Resolves one output column of a delete operand back to the scanned column's
+//! name. Only the operators a key lookup can pass through are followed:
+//! projections (the cast the binder adds), DISTINCT, and filters.
+static bool ResolveDeleteColumnName(LogicalOperator &op, idx_t column_index, string &column_name) {
+    switch (op.type) {
+    case LogicalOperatorType::LOGICAL_GET:
+        return TryGetLogicalGetFilterColumnName(op.Cast<LogicalGet>(), column_index, column_name);
+    case LogicalOperatorType::LOGICAL_PROJECTION: {
+        auto &projection = op.Cast<LogicalProjection>();
+        if (op.children.empty() || column_index >= projection.expressions.size()) {
+            return false;
+        }
+        return ResolveDeleteColumnExpression(*op.children[0],
+                                             projection.GetExpression(ProjectionIndex(column_index)),
+                                             column_name);
+    }
+    case LogicalOperatorType::LOGICAL_FILTER:
+    case LogicalOperatorType::LOGICAL_DISTINCT:
+        return !op.children.empty() && ResolveDeleteColumnName(*op.children[0], column_index, column_name);
+    case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+        // `SELECT DISTINCT key FROM ...` plans as a grouping over the keys.
+        auto &aggregate = op.Cast<LogicalAggregate>();
+        if (op.children.empty() || column_index >= aggregate.groups.size()) {
+            return false;
+        }
+        return ResolveDeleteColumnExpression(*op.children[0],
+                                             aggregate.GetGroupExpression(ProjectionIndex(column_index)),
+                                             column_name);
+    }
+    default:
+        return false;
+    }
+}
+
+//! Recognizes a DELETE whose condition is a semi join -- the shape
+//! `DELETE FROM t WHERE key IN (SELECT key FROM staging)` takes, which is what
+//! dbt's delete+insert incremental strategy emits. The staging side is either a
+//! relation in the same project (rendered as an EXISTS subquery) or a local
+//! DuckDB table, which BigQuery cannot read and which the caller therefore has
+//! to feed as key literals.
+static bool ExtractDeleteSemiJoin(LogicalDelete &ld, DeleteSemiJoinInfo &info) {
+    if (ld.children.empty()) {
+        return false;
+    }
+    auto *join_child = ld.children[0].get();
+    while (join_child != nullptr && (join_child->type == LogicalOperatorType::LOGICAL_PROJECTION ||
+                                     join_child->type == LogicalOperatorType::LOGICAL_DISTINCT)) {
+        if (join_child->children.size() != 1) {
+            return false;
+        }
+        join_child = join_child->children[0].get();
+    }
+    if (join_child == nullptr || join_child->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+        return false;
+    }
+    auto &join = join_child->Cast<LogicalComparisonJoin>();
+    // The optimizer flips a semi join when the build side is cheaper, which puts
+    // the delete target on the right.
+    auto is_semi = join.join_type == JoinType::SEMI || join.join_type == JoinType::RIGHT_SEMI;
+    if (!is_semi || join.children.size() != 2 || join.conditions.empty()) {
+        return false;
+    }
+
+    auto &left = *join.children[0];
+    auto &right = *join.children[1];
+    auto left_scans_target = FindLogicalGetForTable(left, ld.table) != nullptr;
+    auto right_scans_target = FindLogicalGetForTable(right, ld.table) != nullptr;
+    if (left_scans_target == right_scans_target) {
+        return false;
+    }
+    auto &source_side = left_scans_target ? right : left;
+    auto &target_side = left_scans_target ? left : right;
+    if (DeleteSubtreeHasFilters(target_side)) {
+        // A filtered target would delete rows the statement never selected. The
+        // statement's own conditions are in the join, so this only happens when a
+        // filter survives on the scan itself.
+        return false;
+    }
+    // Filters on the key operand are fine: planning that operand locally runs them.
+    // Only the subquery rendering below has to reject them.
+    auto source_has_filters = DeleteSubtreeHasFilters(source_side);
+
+    auto source_get = FindAnyLogicalGet(source_side);
+    optional_ptr<TableCatalogEntry> source_table;
+    if (source_get != nullptr) {
+        source_table = source_get->GetTable();
+    }
+    auto source_is_bigquery =
+        source_table && &*source_table != &ld.table && source_table->catalog.GetCatalogType() == "bigquery";
+
+    vector<string> target_columns;
+    vector<string> source_columns;
+    target_columns.reserve(join.conditions.size());
+    for (auto &condition : join.conditions) {
+        if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
+            return false;
+        }
+        auto &target_expression = left_scans_target ? condition.GetLHS() : condition.GetRHS();
+        auto &source_expression = left_scans_target ? condition.GetRHS() : condition.GetLHS();
+        string target_column;
+        if (!ResolveDeleteColumnExpression(target_side, target_expression, target_column)) {
+            return false;
+        }
+        target_columns.push_back(std::move(target_column));
+        if (source_is_bigquery) {
+            string source_column;
+            if (!ResolveDeleteColumnExpression(source_side, source_expression, source_column)) {
+                return false;
+            }
+            source_columns.push_back(std::move(source_column));
+        }
+    }
+
+    info.join = &join;
+    info.target_is_left = left_scans_target;
+    info.source_side = &source_side;
+    info.source_table = source_table;
+    info.source_is_bigquery = source_is_bigquery;
+    info.target_columns = std::move(target_columns);
+    info.source_columns = std::move(source_columns);
+    info.source_has_filters = source_has_filters;
+    return true;
+}
+
+//! Renders a DELETE whose key set lives in another relation of the same project.
+static bool RenderDeleteFromSemiJoinSQL(const string &project_id,
+                                        LogicalDelete &ld,
+                                        const DeleteSemiJoinInfo &info,
+                                        string &sql) {
+    if (info.target_columns.size() != info.source_columns.size() || info.target_columns.empty()) {
+        return false;
+    }
+    if (info.source_has_filters) {
+        // The subquery would have to carry the key operand's filters.
+        return false;
+    }
+    string condition_sql;
+    for (idx_t i = 0; i < info.target_columns.size(); i++) {
+        if (!condition_sql.empty()) {
+            condition_sql += " AND ";
+        }
+        condition_sql += "TD_DELETE_TARGET." + BigqueryUtils::WriteQuotedIdentifier(info.target_columns[i]);
+        condition_sql += " = TD_DELETE_SOURCE." + BigqueryUtils::WriteQuotedIdentifier(info.source_columns[i]);
+    }
+
+    auto &source_table = *info.source_table;
+    auto target_name = BigqueryUtils::WriteQuotedIdentifier(
+        BigqueryUtils::FormatTableStringSimple(project_id,
+                                               ld.table.schema.name.GetIdentifierName(),
+                                               ld.table.name.GetIdentifierName()));
+    auto source_name = BigqueryUtils::WriteQuotedIdentifier(
+        BigqueryUtils::FormatTableStringSimple(project_id,
+                                               source_table.schema.name.GetIdentifierName(),
+                                               source_table.name.GetIdentifierName()));
+
+    sql = "DELETE FROM " + target_name + " AS TD_DELETE_TARGET WHERE EXISTS (SELECT 1 FROM " + source_name +
+          " AS TD_DELETE_SOURCE WHERE " + condition_sql + ")";
+    return true;
+}
+
 static string TrimTrailingSemicolons(string query) {
     while (true) {
         while (!query.empty() && std::isspace(static_cast<unsigned char>(query.back()))) {
@@ -1676,6 +2001,14 @@ static string TrimTrailingSemicolons(string query) {
 }
 
 } // namespace
+
+bool BigquerySQL::TryExtractDeleteSemiJoin(LogicalDelete &ld, DeleteSemiJoinInfo &info) {
+    return ExtractDeleteSemiJoin(ld, info);
+}
+
+bool BigquerySQL::TryTransformLiteral(const Value &value, string &literal_sql) {
+    return TryTransformFilterLiteral(value, literal_sql);
+}
 
 std::string BigquerySQL::ExtractFilters(LogicalOperator &child) {
     switch (child.type) {
@@ -2100,6 +2433,13 @@ string BigquerySQL::LogicalDeleteToSQL(const string &project_id, LogicalDelete &
     std::stringstream sql;
     sql << "DELETE FROM ";
     sql << BigqueryUtils::WriteQuotedIdentifier(table_string);
+    DeleteSemiJoinInfo semi_join;
+    if (ExtractDeleteSemiJoin(ld, semi_join) && semi_join.source_is_bigquery) {
+        string semi_join_sql;
+        if (RenderDeleteFromSemiJoinSQL(project_id, ld, semi_join, semi_join_sql)) {
+            return semi_join_sql;
+        }
+    }
     try {
         auto filters = ld.children.empty() ? string() : ExtractFilters(*ld.children[0]);
         if (!filters.empty()) {

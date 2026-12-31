@@ -173,10 +173,21 @@ class LocalService:
 
 
 class LocalBigQuery(LocalService):
-    def __init__(self, statement_type="SELECT", reject_auth=False, validation_error=False, extra_datasets=None):
+    def __init__(
+        self,
+        statement_type="SELECT",
+        reject_auth=False,
+        validation_error=False,
+        extra_datasets=None,
+        dml_affected_rows=None,
+    ):
         self.statement_type = statement_type
         self.reject_auth = reject_auth
         self.validation_error = validation_error
+        # Answers DELETE/UPDATE statements, which BigQuery reports through this
+        # count instead of a result set. None leaves the field out, so tests can
+        # exercise the "no affected-row count" error path.
+        self.dml_affected_rows = dml_affected_rows
         self.requests = []
         self.grpc_requests = []
         # Dataset id -> table ids served by the REST metadata endpoints. The
@@ -271,6 +282,8 @@ class LocalBigQuery(LocalService):
                         "totalBytesProcessed": "0",
                         "cacheHit": False,
                     }
+                    if owner.dml_affected_rows is not None and owner.is_dml(payload.get("query", "")):
+                        response["numDmlAffectedRows"] = str(owner.dml_affected_rows)
                     if not payload.get("dryRun"):
                         response["rows"] = [{"f": [{"v": "42"}]}]
                     self.respond(response)
@@ -321,6 +334,9 @@ class LocalBigQuery(LocalService):
     def job_reference(self):
         return {"projectId": PROJECT, "jobId": "mock_query", "location": "US"}
 
+    def is_dml(self, query):
+        return query.lstrip().upper().startswith(("DELETE", "UPDATE", "MERGE", "INSERT"))
+
     def job(self, query=None):
         query_stats = {"schema": SCHEMA, "totalBytesProcessed": "0"}
         statement_type = self.statement_type
@@ -328,6 +344,8 @@ class LocalBigQuery(LocalService):
             statement_type = statement_type(query) if query is not None else "SELECT"
         if statement_type is not None:
             query_stats["statementType"] = statement_type
+        if self.dml_affected_rows is not None and query is not None and self.is_dml(query):
+            query_stats["numDmlAffectedRows"] = str(self.dml_affected_rows)
         return {
             "jobReference": self.job_reference,
             "status": {"state": "DONE"},

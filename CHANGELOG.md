@@ -22,6 +22,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Supported `DELETE ... WHERE key IN (SELECT ...)`, the form dbt's
+  `delete+insert` incremental strategy emits. A key set in another relation of
+  the project is rendered as a single `WHERE EXISTS (...)` job; a key set in a
+  local DuckDB relation (the temporary table dbt stages an incremental model in)
+  is collected locally and sent as bounded `DELETE ... WHERE key IN (...)`
+  batches. Previously the statement failed with `Unsupported logical operator
+  type COMPARISON_JOIN`.
+
 - Listed every dataset of the project to a catalog scan that names a schema,
   even when the attachment pins one dataset (`ATTACH ... dataset=`). An
   unfiltered listing (`SHOW ALL TABLES`) still shows only the pinned dataset.
