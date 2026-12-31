@@ -18,9 +18,33 @@
 namespace duckdb {
 struct ColumnBinding;
 class Expression;
+class LogicalComparisonJoin;
 class LogicalGet;
+class TableCatalogEntry;
 
 namespace bigquery {
+
+//! The operands of a DELETE whose condition is a key lookup against a staging
+//! relation, i.e. `DELETE FROM t WHERE key IN (SELECT key FROM staging)`.
+struct DeleteSemiJoinInfo {
+    //! The semi join the delete condition reduces to.
+    LogicalComparisonJoin *join = nullptr;
+    //! Whether the target table is the left operand of that join.
+    bool target_is_left = true;
+    //! The operand that produces the keys.
+    LogicalOperator *source_side = nullptr;
+    //! The BigQuery relation the keys come from, when that operand scans one.
+    optional_ptr<TableCatalogEntry> source_table;
+    //! Whether that operand is a relation of this project (rather than a local table).
+    bool source_is_bigquery = false;
+    //! Target column names, one per join condition, in condition order.
+    vector<string> target_columns;
+    //! Matching staging column names; only filled when the staging side is a relation here.
+    vector<string> source_columns;
+    //! Whether the key operand filters its rows. Planning that operand locally honors
+    //! the filters, but rendering it as a subquery cannot express them.
+    bool source_has_filters = false;
+};
 
 struct BigquerySQL {
 public:
@@ -62,6 +86,9 @@ public:
 
     static string LogicalUpdateToSQL(const string &project_id, LogicalUpdate &lu);
     static string LogicalDeleteToSQL(const string &project_id, LogicalDelete &ld);
+
+    static bool TryExtractDeleteSemiJoin(LogicalDelete &ld, DeleteSemiJoinInfo &info);
+    static bool TryTransformLiteral(const Value &value, string &literal_sql);
 
     static string BigqueryColumnToSQL(const ColumnDefinition &column);
     static string BigqueryColumnsToSQL(const ColumnList &columns, const vector<unique_ptr<Constraint>> &constraints);

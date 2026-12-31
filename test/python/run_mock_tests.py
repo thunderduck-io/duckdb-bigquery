@@ -13,6 +13,7 @@ from mock_bigquery import BINARIES
 import test_access_guards
 import test_dataset_scan
 import test_ddl_idempotence
+import test_incremental_delete
 import test_rest_timestamps
 import test_sdk_patches
 import test_storage_write_commit
@@ -33,6 +34,7 @@ SUITES = {
     "write": (test_storage_write_commit.StorageWriteCommitTests,),
     "rest": (test_rest_timestamps.RestTimestampTests,),
     "sdk-patches": (test_sdk_patches.SDKPatchTests,),
+    "delete": (test_incremental_delete.IncrementalDeleteTests,),
 }
 
 
@@ -56,6 +58,7 @@ def main():
             *SUITES["write"],
             *SUITES["rest"],
             *SUITES["sdk-patches"],
+            *SUITES["delete"],
             test_dataset_scan.PinnedDatasetScanTests,
         )
     else:

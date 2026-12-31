@@ -144,6 +144,39 @@ The statement returns the number of deleted rows as a `BIGINT`. A `DELETE`
 without a `WHERE` clause removes every row; the generated GoogleSQL again uses
 `WHERE true`.
 
+### Delete by Keys from a DuckDB Relation
+
+Deleting the rows a key lookup selects is supported too, which is the shape
+dbt's `delete+insert` incremental strategy emits:
+
+```sql
+DELETE FROM bq.my_dataset.events
+  WHERE (event_id) IN (SELECT DISTINCT event_id FROM changed_events);
+```
+
+When `changed_events` is another relation of the attached project, the whole
+condition becomes one query job:
+
+```sql
+DELETE FROM `my-gcp-project`.`my_dataset`.`events` AS TD_DELETE_TARGET
+ WHERE EXISTS (SELECT 1 FROM `my-gcp-project`.`my_dataset`.`changed_events` AS TD_DELETE_SOURCE
+                WHERE TD_DELETE_TARGET.`event_id` = TD_DELETE_SOURCE.`event_id`)
+```
+
+A local DuckDB relation — a temporary table, a Parquet scan, a `VALUES` list —
+cannot be read by a BigQuery query job. For those, the extension runs the key
+lookup in DuckDB and submits the keys in bounded batches:
+
+```sql
+DELETE FROM `my-gcp-project`.`my_dataset`.`events` WHERE `event_id` IN (7, 42, 1008)
+```
+
+Each batch carries up to 1000 keys, and the statement returns the total number
+of rows the batches deleted. A `NULL` key matches no row and is skipped, as it
+would be in a query job. The lookup must be a plain key comparison; anything
+else (a filtered or aggregated staging query, a non-equality condition) is
+rejected with an error rather than translated.
+
 ## Write a Query Result with CTAS
 
 CTAS combines table creation with `INSERT ... SELECT` and infers the
